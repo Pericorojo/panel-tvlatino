@@ -158,18 +158,20 @@ h2{font-size:16px;margin:0 0 6px}
     <h2>Equipos con la app</h2>
     <p class="hint">Aparecen solos cuando un cliente abre la app (versión 2.3 o más nueva).</p>
     <div class="row">
-      <input id="cSearch" placeholder="Buscar usuario o equipo">
+      <input id="cSearch" placeholder="Buscar usuario, equipo o IP">
       <select id="cFilter" style="max-width:260px">
         <option value="all">Todos</option>
         <option value="7">Vencen en 7 días o menos</option>
         <option value="3">Vencen en 3 días o menos</option>
         <option value="exp">Vencidos</option>
         <option value="idle">Sin abrir la app hace 7+ días</option>
+        <option value="denied">Intentaron entrar y no pudieron</option>
+        <option value="multi">Mismo usuario en varios equipos</option>
       </select>
     </div>
     <div class="actions"><button id="cMsgAll">Escribir a los de esta lista</button> <span id="cCount" class="muted" style="align-self:center"></span></div>
     <div class="tablewrap" style="margin-top:10px"><table>
-      <thead><tr><th>Usuario</th><th>Vence</th><th>Equipo</th><th>Versión</th><th>Última vez</th><th></th></tr></thead>
+      <thead><tr><th>Usuario</th><th>Vence</th><th>Equipo</th><th>IP</th><th>Versión</th><th>Última vez</th><th></th></tr></thead>
       <tbody id="cBody"></tbody>
     </table></div>
   </div>
@@ -188,6 +190,15 @@ h2{font-size:16px;margin:0 0 6px}
     <h2>WhatsApp de ventas</h2>
     <label>Número (código de país + número, sin + ni espacios)</label>
     <input id="cfgWa" placeholder="5491121880469">
+  </div>
+  <div class="card">
+    <h2>Actualización de la app</h2>
+    <p class="hint">Cuando cargues una versión más nueva que la que tiene el cliente, la app le avisa y se actualiza sola desde el link. Funciona en equipos con la versión 2.6 o más nueva.</p>
+    <div class="row">
+      <div style="max-width:200px"><label>Última versión (ej: 2.6)</label><input id="upVer" placeholder="2.6"></div>
+      <div><label>Link del APK (link de Google Drive compartido, o código aftv.news)</label><input id="upUrl" placeholder="https://drive.google.com/file/d/..."></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="upForce"> Obligatoria: no pueden seguir usando la app sin actualizar</label>
   </div>
   <div class="card">
     <h2>Avisos de vencimiento</h2>
@@ -457,20 +468,27 @@ function daysLeft(exp) {
 function filtered() {
   const q = $("cSearch").value.trim().toLowerCase(), f = $("cFilter").value, now = Date.now();
   return devices.filter(d => {
-    if (q && !`${d.user} ${d.model} ${d.code}`.toLowerCase().includes(q)) return false;
+    if (q && !`${d.user} ${d.model} ${d.code} ${d.ip || ""} ${(d.ips || []).map(x => x.ip).join(" ")}`.toLowerCase().includes(q)) return false;
     const dl = daysLeft(d.exp);
     if (f === "7") return dl !== null && dl >= 0 && dl <= 7;
     if (f === "3") return dl !== null && dl >= 0 && dl <= 3;
     if (f === "exp") return dl !== null && dl < 0;
     if (f === "idle") return d.lastSeen && now - d.lastSeen.toMillis() > 7 * 86400000;
+    if (f === "denied") return d.status === "vencido" || d.status === "rechazado";
+    if (f === "multi") return devices.filter(x => x.user === d.user).length > 1;
     return true;
   }).sort((a, b) => (b.lastSeen?.toMillis?.() || 0) - (a.lastSeen?.toMillis?.() || 0));
+}
+function stateTag(st) {
+  if (st === "vencido") return '<br><span class="tag r">Intentó entrar: vencido</span>';
+  if (st === "rechazado") return '<br><span class="tag r">Intentó entrar: datos incorrectos</span>';
+  return "";
 }
 function renderClients() {
   const list = filtered();
   const n = new Set(list.map(d => d.user)).size;
   $("cCount").textContent = `${n} usuario${n === 1 ? "" : "s"} · ${list.length} equipo${list.length === 1 ? "" : "s"}`;
-  $("cBody").innerHTML = list.length ? "" : `<tr><td colspan="6" class="muted">Sin equipos todavía.</td></tr>`;
+  $("cBody").innerHTML = list.length ? "" : `<tr><td colspan="7" class="muted">Sin equipos todavía.</td></tr>`;
   list.forEach(d => {
     const dl = daysLeft(d.exp);
     const cls = dl === null ? "" : dl < 0 ? "r" : dl <= 3 ? "r" : dl <= 7 ? "y" : "g";
@@ -479,9 +497,12 @@ function renderClients() {
     const tr = document.createElement("tr");
     tr.innerHTML = `<td><b>${esc(d.user)}</b><br><span class="muted">Equipo ${esc(d.code || "")}</span></td><td>${vence}</td>
       <td>${esc(d.model)}<br><span class="muted">${d.tv ? "TV" : "Celular"} · Android ${esc(d.android)}</span></td>
-      <td>${esc(d.version)}</td><td>${fmt(d.lastSeen)}</td>
+      <td>${d.ip ? `<b>${esc(d.ip)}</b>` : '<span class="muted">—</span>'}${(d.ips || []).length > 1 ? `<br><button class="btn-link" data-i style="padding:2px 0;border:0;background:none;color:var(--acc2)">Ver ${d.ips.length} IPs</button>` : ""}</td>
+      <td>${esc(d.version)}</td><td>${fmt(d.lastSeen)}${stateTag(d.status)}</td>
       <td><button data-m>Mensaje</button> <button class="del" data-x title="Quitar de la lista">✕</button></td>`;
     tr.querySelector("[data-m]").onclick = () => newMsgFor([d.user]);
+    tr.querySelector("[data-i]")?.addEventListener("click", () =>
+      alert(`IPs de ${d.user} (equipo ${d.code || ""}):\n\n` + d.ips.map(x => `${x.ip}  —  ${fmt(x.t)}`).join("\n")));
     tr.querySelector("[data-x]").onclick = async () => { if (confirm("¿Quitar este equipo de la lista? Vuelve a aparecer si abre la app.")) { await deleteDoc(doc(db, "devices", d.id)); loadClients(); } };
     $("cBody").appendChild(tr);
   });
@@ -530,6 +551,7 @@ async function loadConfig() {
   const dns = cfgCache.dns?.length ? cfgCache.dns : (APP === "tvlatino" ? ["http://tvlat2020.com"] : []);
   dns.forEach(dnsRow); if (!dns.length) dnsRow();
   $("cfgWa").value = cfgCache.whatsapp ?? DEFAULT_WA[APP];
+  $("upVer").value = cfgCache.latestVersion || ""; $("upUrl").value = cfgCache.apkUrl || ""; $("upForce").checked = !!cfgCache.mandatory;
   const rem = DEFAULT_REM.map(d => ({ ...d, ...((cfgCache.reminders || []).find(x => x.days === d.days) || {}) }));
   rem.forEach(remRow);
 }
@@ -542,7 +564,10 @@ $("cfgSave").onclick = async () => {
     return o;
   });
   try {
-    await setDoc(doc(db, "config", APP), { dns, whatsapp: $("cfgWa").value.replace(/\D/g, ""), reminders, updatedAt: serverTimestamp() });
+    let apkUrl = $("upUrl").value.trim();
+    if (/^\d{4,8}$/.test(apkUrl)) apkUrl = "https://aftv.news/" + apkUrl;
+    await setDoc(doc(db, "config", APP), { ...cfgCache, dns, whatsapp: $("cfgWa").value.replace(/\D/g, ""), reminders,
+      latestVersion: $("upVer").value.trim(), apkUrl, mandatory: $("upForce").checked, updatedAt: serverTimestamp() });
     toast("Ajustes guardados"); loadConfig();
   } catch (e) { toast("Error: " + e.message, 5000); }
 };
